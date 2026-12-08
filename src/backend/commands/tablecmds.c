@@ -7379,56 +7379,35 @@ check_composite_type_dependency(ObjectAddress *depobj, Oid typeOid,
 			if (objsubid == 0)
 			{
 				/*
-				 * If the type is used in a PARTITION BY expression, must be
-				 * rejected.
+				 * If the type is used in a PARTITION BY expression, reject
+				 * it.  Otherwise we'd need to rewrite the expression stored
+				 * in the catalog, as well as the partition bounds of all the
+				 * partitions.  Also, the data might no longer be in the
+				 * correct partitions according to the new datatype's sort
+				 * order.
+				 *
+				 * (If it's merely the expression's return type, this could be
+				 * allowed as long as the table has no partitions, as in that
+				 * case the problem really only arises from the partition
+				 * bounds stored in the 'relpartbound' of the partitions.  But
+				 * it's not worth distinguishing that case.)
+				 *
+				 * We had a gap in our dependency tracking in the past, and
+				 * didn't record a pg_depend entry for the return type.  Any
+				 * missing dependencies not caught here are handled by
+				 * find_missing_composite_type_dependencies().
 				 */
 				if (rel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE)
 				{
-					List	   *partexprs;
-					ListCell   *lc;
-
 					catalog_tup = SearchSysCache1(PARTRELID,
 												  ObjectIdGetDatum(RelationGetRelid(rel)));
 					if (!HeapTupleIsValid(catalog_tup))
 						elog(ERROR, "cache lookup failed for partition key of relation %u",
 							 RelationGetRelid(rel));
-					partexprs = (List *)
-						get_node_tree_attr(PARTRELID, catalog_tup,
-										   Anum_pg_partitioned_table_partexprs);
-					foreach(lc, partexprs)
-					{
-						Node	   *partexpr = lfirst(lc);
-
-						/*
-						 * Check if it's the PARTITION BY's return type.
-						 *
-						 * (This could be allowed as long as the table has no
-						 * partitions.  The problem really only arises from
-						 * the partition bounds stored in the 'relpartbound'
-						 * of the partitions.  But it's not worth
-						 * distinguishing that case.)
-						 *
-						 * We had a gap in our dependency tracking in the
-						 * past, and didn't record a pg_depend entry for
-						 * these.  Any missing dependencies not caught here
-						 * are handled by
-						 * find_missing_composite_type_dependencies().
-						 */
-						if (exprType(partexpr) == typeOid)
-							report_type_used_in_expr(depobj, origRelation, origTypeName);
-
-						/*
-						 * Check if the expression uses the rowtype.  We must
-						 * reject that case because otherwise we'd need to
-						 * rewrite the expression stored in the catalog, as
-						 * well as the partition bounds of all the partitions,
-						 * and also because the data might no longer be in the
-						 * correct partitions according to the new datatype's
-						 * sort order.
-						 */
-						if (CheckTypeDependencyInSingleRelExpr(partexpr, RelationGetRelid(rel), typeOid))
-							report_type_used_in_expr(depobj, origRelation, origTypeName);
-					}
+					expr = get_node_tree_attr(PARTRELID, catalog_tup,
+											  Anum_pg_partitioned_table_partexprs);
+					if (expr && CheckTypeDependencyInSingleRelExpr(expr, RelationGetRelid(rel), typeOid))
+						report_type_used_in_expr(depobj, origRelation, origTypeName);
 					ReleaseSysCache(catalog_tup);
 				}
 
@@ -7442,26 +7421,17 @@ check_composite_type_dependency(ObjectAddress *depobj, Oid typeOid,
 				 */
 				if (rel->rd_indextuple)
 				{
+					Oid			indrelid = rel->rd_index->indrelid;
+
 					expr = get_node_tree_attr(INDEXRELID, rel->rd_indextuple,
 											  Anum_pg_index_indexprs);
-					if (expr)
-					{
-						if (CheckTypeDependencyInSingleRelExpr(expr, RelationGetRelid(rel), typeOid))
-							report_type_used_in_expr(depobj, origRelation, origTypeName);
+					if (expr && CheckTypeDependencyInSingleRelExpr(expr, indrelid, typeOid))
+						report_type_used_in_expr(depobj, origRelation, origTypeName);
 
-						/*
-						 * If it's the *return type* of an index expression,
-						 * it becomes a column type and we checked that above
-						 * already.
-						 */
-					}
 					expr = get_node_tree_attr(INDEXRELID, rel->rd_indextuple,
 											  Anum_pg_index_indpred);
-					if (expr)
-					{
-						if (CheckTypeDependencyInSingleRelExpr(expr, RelationGetRelid(rel), typeOid))
-							report_type_used_in_expr(depobj, origRelation, origTypeName);
-					}
+					if (expr && CheckTypeDependencyInSingleRelExpr(expr, indrelid, typeOid))
+						report_type_used_in_expr(depobj, origRelation, origTypeName);
 				}
 
 				/*
@@ -14831,20 +14801,6 @@ validateForeignKeyConstraint(char *conname,
 	trig.tginitdeferred = false;
 	/* we needn't fill in remaining fields */
 
-	/*
-	 * See if we can do it with a single LEFT JOIN query.  A false result
-	 * indicates we must proceed with the fire-the-trigger method. We can't do
-	 * a LEFT JOIN for temporal FKs yet, but we can once we support temporal
-	 * left joins.
-	 */
-	if (!hasperiod && RI_Initial_Check(&trig, rel, pkrel))
-		return;
-
-	/*
-	 * Scan through each tuple, calling RI_FKey_check_ins (insert trigger) as
-	 * if that tuple had just been inserted.  If any of those fail, it should
-	 * ereport(ERROR) and that's that.
-	 */
 	snapshot = RegisterSnapshot(GetLatestSnapshot());
 	slot = table_slot_create(rel, NULL);
 	scan = table_beginscan(rel, snapshot, 0, NULL,
@@ -14854,7 +14810,33 @@ validateForeignKeyConstraint(char *conname,
 									  ALLOCSET_SMALL_SIZES);
 	oldcxt = MemoryContextSwitchTo(perTupCxt);
 
-	while (table_scan_getnextslot(scan, ForwardScanDirection, slot))
+	/*
+	 * For non-temporal FKs, we use a LEFT JOIN SPI query to check for foreign
+	 * key violations, checking if the referencing table contains rows not in
+	 * the referenced table.  Because creating foreign keys on empty tables is
+	 * common, it's worth checking to see if the referencing table has any
+	 * rows before we go to the trouble of running the SPI query.  If the
+	 * referenced table is partitioned, then the SPI query can be expensive to
+	 * plan and go through executor startup/shutdown, so checking for 0 rows
+	 * can be a significant shortcut.
+	 */
+	if (!table_scan_getnextslot(scan, ForwardScanDirection, slot))
+		goto cleanup;
+
+	/*
+	 * A false result from RI_Initial_Check() indicates we must proceed with
+	 * the fire-the-trigger method.  We can't do a LEFT JOIN for temporal FKs
+	 * yet, but we can once we support temporal left joins.
+	 */
+	if (!hasperiod && RI_Initial_Check(&trig, rel, pkrel))
+		goto cleanup;
+
+	/*
+	 * Scan through each tuple, calling RI_FKey_check_ins (insert trigger) as
+	 * if that tuple had just been inserted.  If any of those fail, it should
+	 * ereport(ERROR) and that's that.
+	 */
+	do
 	{
 		LOCAL_FCINFO(fcinfo, 0);
 		TriggerData trigdata = {0};
@@ -14883,8 +14865,9 @@ validateForeignKeyConstraint(char *conname,
 		RI_FKey_check_ins(fcinfo);
 
 		MemoryContextReset(perTupCxt);
-	}
+	} while (table_scan_getnextslot(scan, ForwardScanDirection, slot));
 
+cleanup:
 	MemoryContextSwitchTo(oldcxt);
 	MemoryContextDelete(perTupCxt);
 	table_endscan(scan);

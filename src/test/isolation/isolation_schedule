@@ -121,6 +121,7 @@ test: predicate-gist
 test: predicate-gin
 test: partition-concurrent-attach
 test: partition-drop-index-locking
+test: partition-index-attach
 test: partition-key-update-1
 test: partition-key-update-2
 test: partition-key-update-3
@@ -138,5 +139,6 @@ test: lock-nowait
 test: ddl-dependency-locking
 test: tablespace-dependency-locking
 test: pub-concurrent-drop
+test: subscription-ddl
 test: type-ddl-locking
 test: drop-owned-grant
