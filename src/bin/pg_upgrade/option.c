@@ -282,8 +282,10 @@ parseCommandLine(int argc, char *argv[])
 	check_required_directory(&new_cluster.pgdata, "PGDATANEW", false,
 							 "-D", _("new cluster data resides"),
 							 user_opts.print_initdb_options);
-	check_required_directory(&user_opts.socketdir, "PGSOCKETDIR", true,
-							 "-s", _("sockets will be created"), false);
+	check_required_directory(&user_opts.socketdir, "PGSOCKETDIR",
+							 !user_opts.print_initdb_options,
+							 "-s", _("sockets will be created"),
+							 user_opts.print_initdb_options);
 
 #ifdef WIN32
 
@@ -332,6 +334,7 @@ usage(void)
 	printf(_("  -P, --new-port=PORT           new cluster port number (default %d)\n"), new_cluster.port);
 	printf(_("  -r, --retain                  retain SQL and log files after success\n"));
 	printf(_("  -s, --socketdir=DIR           socket directory to use (default current dir.)\n"));
+	printf(_("                                --print-initdb-options defaults to a private directory\n"));
 	printf(_("  -U, --username=NAME           cluster superuser (default \"%s\")\n"), os_info.user);
 	printf(_("  -v, --verbose                 enable verbose internal logging\n"));
 	printf(_("  -V, --version                 display version information, then exit\n"));

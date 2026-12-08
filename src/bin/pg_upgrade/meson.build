@@ -57,6 +57,7 @@ tests += {
   'bd': meson.current_build_dir(),
   'tap': {
     'env': {
+      'enable_injection_points': get_option('injection_points') ? 'yes' : 'no',
       'with_icu': icu.found() ? 'yes' : 'no',
       'TEST_EXT_LIB': test_ext.full_path(),
     },

@@ -7,6 +7,7 @@ EXTRA_INSTALL=contrib/dblink \
 	contrib/postgres_fdw \
 	contrib/test_decoding \
 	src/test/modules/dummy_seclabel \
+	src/test/modules/injection_points \
 	src/test/modules/test_extensions
 
 subdir = src/bin/pg_upgrade
@@ -65,7 +66,7 @@ clean distclean:
 	rm -rf delete_old_cluster.sh log/ tmp_check/ \
 	       reindex_hash.sql
 
-export with_icu
+export with_icu enable_injection_points
 
 check:
 	$(prove_check)

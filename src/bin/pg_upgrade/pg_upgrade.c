@@ -315,45 +315,53 @@ make_outputdirs(char *pgdata)
 	int			len;
 
 	log_opts.rootdir = (char *) pg_malloc0(MAXPGPATH);
-	len = snprintf(log_opts.rootdir, MAXPGPATH, "%s/%s", pgdata, BASE_OUTPUTDIR);
+	len = snprintf(log_opts.rootdir, MAXPGPATH, "%s/%s", pgdata,
+				   user_opts.print_initdb_options ?
+				   "pg_upgrade_print-XXXXXX" : BASE_OUTPUTDIR);
 	if (len >= MAXPGPATH)
 		pg_fatal("directory path for new cluster is too long");
 
-	/* BASE_OUTPUTDIR/$timestamp/ */
-	gettimeofday(&time, NULL);
-	tt = (time_t) time.tv_sec;
-	strftime(timebuf, sizeof(timebuf), "%Y%m%dT%H%M%S", localtime(&tt));
-	/* append milliseconds */
-	snprintf(timebuf + strlen(timebuf), sizeof(timebuf) - strlen(timebuf),
-			 ".%03d", (int) (time.tv_usec / 1000));
-	log_opts.basedir = (char *) pg_malloc0(MAXPGPATH);
-	len = snprintf(log_opts.basedir, MAXPGPATH, "%s/%s", log_opts.rootdir,
-				   timebuf);
-	if (len >= MAXPGPATH)
-		pg_fatal("directory path for new cluster is too long");
+	if (user_opts.print_initdb_options)
+	{
+		/* Each printer owns its entire workspace, including its root. */
+		if (mkdtemp(log_opts.rootdir) == NULL)
+			pg_fatal("could not create directory \"%s\": %m", log_opts.rootdir);
+		log_opts.basedir = pg_strdup(log_opts.rootdir);
+	}
+	else
+	{
+		/* BASE_OUTPUTDIR/$timestamp/ */
+		gettimeofday(&time, NULL);
+		tt = (time_t) time.tv_sec;
+		strftime(timebuf, sizeof(timebuf), "%Y%m%dT%H%M%S", localtime(&tt));
+		/* append milliseconds */
+		snprintf(timebuf + strlen(timebuf), sizeof(timebuf) - strlen(timebuf),
+				 ".%03d", (int) (time.tv_usec / 1000));
+		log_opts.basedir = (char *) pg_malloc0(MAXPGPATH);
+		len = snprintf(log_opts.basedir, MAXPGPATH, "%s/%s", log_opts.rootdir,
+					   timebuf);
+		if (len >= MAXPGPATH)
+			pg_fatal("directory path for new cluster is too long");
 
-	/* BASE_OUTPUTDIR/$timestamp/dump/ */
+		/* The root path is shared across ordinary upgrade runs. */
+		if (mkdir(log_opts.rootdir, pg_dir_create_mode) < 0 && errno != EEXIST)
+			pg_fatal("could not create directory \"%s\": %m", log_opts.rootdir);
+		if (mkdir(log_opts.basedir, pg_dir_create_mode) < 0)
+			pg_fatal("could not create directory \"%s\": %m", log_opts.basedir);
+	}
+
 	log_opts.dumpdir = (char *) pg_malloc0(MAXPGPATH);
-	len = snprintf(log_opts.dumpdir, MAXPGPATH, "%s/%s/%s", log_opts.rootdir,
-				   timebuf, DUMP_OUTPUTDIR);
+	len = snprintf(log_opts.dumpdir, MAXPGPATH, "%s/%s", log_opts.basedir,
+				   DUMP_OUTPUTDIR);
 	if (len >= MAXPGPATH)
 		pg_fatal("directory path for new cluster is too long");
 
-	/* BASE_OUTPUTDIR/$timestamp/log/ */
 	log_opts.logdir = (char *) pg_malloc0(MAXPGPATH);
-	len = snprintf(log_opts.logdir, MAXPGPATH, "%s/%s/%s", log_opts.rootdir,
-				   timebuf, LOG_OUTPUTDIR);
+	len = snprintf(log_opts.logdir, MAXPGPATH, "%s/%s", log_opts.basedir,
+				   LOG_OUTPUTDIR);
 	if (len >= MAXPGPATH)
 		pg_fatal("directory path for new cluster is too long");
 
-	/*
-	 * Ignore the error case where the root path exists, as it is kept the
-	 * same across runs.
-	 */
-	if (mkdir(log_opts.rootdir, pg_dir_create_mode) < 0 && errno != EEXIST)
-		pg_fatal("could not create directory \"%s\": %m", log_opts.rootdir);
-	if (mkdir(log_opts.basedir, pg_dir_create_mode) < 0)
-		pg_fatal("could not create directory \"%s\": %m", log_opts.basedir);
 	if (mkdir(log_opts.dumpdir, pg_dir_create_mode) < 0)
 		pg_fatal("could not create directory \"%s\": %m", log_opts.dumpdir);
 	if (mkdir(log_opts.logdir, pg_dir_create_mode) < 0)
@@ -366,6 +374,9 @@ make_outputdirs(char *pgdata)
 
 	if ((log_opts.internal = fopen_priv(filename_path, "a")) == NULL)
 		pg_fatal("could not open log file \"%s\": %m", filename_path);
+
+	if (user_opts.print_initdb_options)
+		pg_log(PG_REPORT, "Output files are in \"%s\".", log_opts.basedir);
 
 	/* label start of upgrade in logfiles */
 	for (filename = output_files; *filename != NULL; filename++)
@@ -468,8 +479,25 @@ print_initdb_options(void)
 {
 	PQExpBufferData options;
 
+#ifndef WIN32
+	/*
+	 * Keep the private default socket path short regardless of the working
+	 * directory's length.  Explicit socket directories are left unchanged.
+	 */
+	if (!user_opts.socketdir)
+	{
+		make_outputdirs("/tmp");
+		user_opts.socketdir = pg_strdup(log_opts.basedir);
+	}
+	else
+	{
+		check_current_dir_write_permissions();
+		make_outputdirs(".");
+	}
+#else
 	check_current_dir_write_permissions();
 	make_outputdirs(".");
+#endif
 	get_old_cluster_initdb_info();
 
 	initPQExpBuffer(&options);
@@ -503,6 +531,7 @@ get_old_cluster_initdb_info(void)
 
 	get_sock_dir(&old_cluster);
 	get_control_data(&old_cluster);
+	check_old_cluster_checksum_state(&old_cluster.controldata);
 
 	prep_status("Examining old cluster settings");
 	if (!user_opts.live_check)
@@ -550,6 +579,12 @@ append_source_initdb_options(PQExpBuffer options)
 							 locale->db_collprovider == COLLPROVIDER_ICU ?
 							 " --icu-locale=" : " --builtin-locale=");
 		appendShellString(options, locale->db_locale);
+	}
+
+	if (locale->db_icu_rules)
+	{
+		appendPQExpBufferStr(options, " --icu-rules=");
+		appendShellString(options, locale->db_icu_rules);
 	}
 }
 

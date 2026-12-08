@@ -78,6 +78,10 @@ cleanup_output_dirs(void)
 	if (!rmtree(log_opts.basedir, true))
 		rmtree(log_opts.basedir, true);
 
+	/* A printer's basedir is its private root, already removed above. */
+	if (user_opts.print_initdb_options)
+		return;
+
 	/* Remove pg_upgrade_output.d only if empty */
 	switch (pg_check_dir(log_opts.rootdir))
 	{

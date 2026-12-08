@@ -607,6 +607,19 @@ get_control_data(ClusterInfo *cluster)
 }
 
 
+/* Reject checksum transitions before interpreting the old checksum setting. */
+void
+check_old_cluster_checksum_state(ControlData *oldctrl)
+{
+	if (oldctrl->data_checksum_version == PG_DATA_CHECKSUM_INPROGRESS_ON)
+		pg_fatal("data checksums are being enabled in the old cluster\n"
+				 "Retry after the operation completes.");
+	if (oldctrl->data_checksum_version == PG_DATA_CHECKSUM_INPROGRESS_OFF)
+		pg_fatal("data checksums are being disabled in the old cluster\n"
+				 "Retry after the operation completes.");
+}
+
+
 /*
  * check_control_data()
  *
@@ -653,15 +666,7 @@ check_control_data(ControlData *oldctrl,
 	 * check_for_isn_and_int8_passing_mismatch().
 	 */
 
-	/*
-	 * If data checksums are in any in-progress state then disallow the
-	 * upgrade. The user should either let the process finish, or turn off
-	 * data checksums, before retrying.
-	 */
-	if (oldctrl->data_checksum_version == PG_DATA_CHECKSUM_INPROGRESS_ON)
-		pg_fatal("data checksums are being enabled in the old cluster");
-	if (oldctrl->data_checksum_version == PG_DATA_CHECKSUM_INPROGRESS_OFF)
-		pg_fatal("data checksums are being disabled in the old cluster");
+	check_old_cluster_checksum_state(oldctrl);
 
 	/*
 	 * We might eventually allow upgrades from checksum to no-checksum

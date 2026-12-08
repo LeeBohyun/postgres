@@ -201,8 +201,9 @@ PostgreSQL documentation
       <term><option>-s</option> <replaceable>dir</replaceable></term>
       <term><option>--socketdir=</option><replaceable>dir</replaceable></term>
       <listitem><para>directory to use for postmaster sockets during upgrade;
-      default is current working directory; environment
-      variable <envar>PGSOCKETDIR</envar></para></listitem>
+      default is current working directory (a private directory under
+      <filename>/tmp</filename> for <option>--print-initdb-options</option>
+      on Unix); environment variable <envar>PGSOCKETDIR</envar></para></listitem>
      </varlistentry>
 
      <varlistentry>
@@ -275,7 +276,8 @@ PostgreSQL documentation
        <para>
         Print the old cluster's initialization options and exit.  The output
         contains its WAL segment size and checksum setting, and the encoding
-        and locale settings of its <literal>template0</literal> database.
+        and locale settings (including custom ICU rules) of its
+        <literal>template0</literal> database.
         Standard output contains one line of shell-quoted arguments;
         diagnostics are written to standard error.  Target paths, the
         superuser name, and authentication settings are left to the caller.
@@ -294,9 +296,29 @@ eval /new/bin/initdb --pgdata=/new/data "$initdb_options"
        </para>
        <para>
         The old server is started temporarily if stopped, and is left running
-        otherwise.  The current directory must be writable for diagnostic
-        logs in <filename>pg_upgrade_output.d</filename>.  Logs are removed
-        on success unless <option>--retain</option> is specified.
+        otherwise.  On Unix, unless <option>--socketdir</option> or
+        <envar>PGSOCKETDIR</envar> is specified, a private directory under
+        <filename>/tmp</filename> holds both diagnostic logs and the temporary
+        server's Unix-domain socket.  This permits independent stopped source
+        clusters to be inspected concurrently, even from a long working path.
+        With an explicit socket directory, or on Windows, logs are created in
+        the current directory, which must be writable.  Windows temporary
+        servers still require an available TCP port.
+        The private log directory is named
+        <filename>pg_upgrade_print-XXXXXX</filename>, where the six
+        <literal>X</literal>s are replaced with a unique suffix.  Each invocation
+        creates its own directory and reports its location on standard error.
+        The directory is removed on success unless <option>--retain</option>
+        is specified; failures preserve it.  On Unix, a running source's socket
+        directory and port are discovered from its PID file.  On Windows, use
+        <option>--old-port</option> or <envar>PGPORTOLD</envar> if the source's
+        port differs from the default.
+        If data checksums are being enabled or disabled, retry after the
+        operation completes.  Settings containing a newline or carriage return
+        cannot be represented in this format and cause an error without
+        printing any options.  Non-ASCII ICU rules are printed in the selected
+        database encoding; preserve these bytes when passing them to
+        <application>initdb</application>.
         This mode does not perform upgrade compatibility checks and cannot
         be combined with <option>--check</option>.
        </para>
