@@ -480,6 +480,7 @@ print_initdb_options(void)
 	PQExpBufferData options;
 
 #ifndef WIN32
+
 	/*
 	 * Keep the private default socket path short regardless of the working
 	 * directory's length.  Explicit socket directories are left unchanged.
@@ -490,14 +491,9 @@ print_initdb_options(void)
 		user_opts.socketdir = pg_strdup(log_opts.basedir);
 	}
 	else
-	{
-		check_current_dir_write_permissions();
-		make_outputdirs(".");
-	}
-#else
-	check_current_dir_write_permissions();
-	make_outputdirs(".");
 #endif
+		make_outputdirs(".");
+
 	get_old_cluster_initdb_info();
 
 	initPQExpBuffer(&options);

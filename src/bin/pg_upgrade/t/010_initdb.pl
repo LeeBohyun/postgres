@@ -35,6 +35,8 @@ chdir $oldnode->basedir;
 # Printing must never claim the caller's ordinary upgrade output directory.
 mkdir 'pg_upgrade_output.d' or die "mkdir pg_upgrade_output.d: $!";
 append_to_file('pg_upgrade_output.d/.gitkeep', "caller-owned data\n");
+my $globals_dump = 'pg_upgrade_dump_globals.sql';
+append_to_file($globals_dump, 'caller-owned globals dump');
 
 # A live source must remain running, with only reusable options on stdout.
 my $start_time =
@@ -45,6 +47,9 @@ ok( run_log(
 		'>' => \$live_options,
 		'2>' => \$stderr),
 	'print settings from a live source');
+ok( -f $globals_dump
+	  && slurp_file($globals_dump) eq 'caller-owned globals dump',
+	'printing preserves an existing globals dump');
 like($live_options, qr/\A[^\r\n]+\r?\n\z/, 'stdout contains one line');
 like($stderr, qr/Running in verbose mode/, 'diagnostics go to stderr');
 ok(!-d $newnode->data_dir, 'printing does not create a target');
@@ -105,14 +110,19 @@ subtest 'checksum transitions' => sub {
 	$oldnode->wait_for_event('datachecksums launcher',
 		'datachecksums-enable-checksums-delay');
 	command_checks_all(
-		\@print_command, 1, [qr/\A\z/],
-		[qr/data checksums are being enabled.*Retry after the operation completes/s],
+		\@print_command,
+		1,
+		[qr/\A\z/],
+		[
+			qr/data checksums are being enabled.*Retry after the operation completes/s
+		],
 		'printing rejects checksum activation');
 	$oldnode->safe_psql('postgres',
 		"SELECT injection_points_detach('datachecksums-enable-checksums-delay'); "
-		  . "SELECT injection_points_wakeup('datachecksums-enable-checksums-delay');");
+		  . "SELECT injection_points_wakeup('datachecksums-enable-checksums-delay');"
+	);
 	$oldnode->poll_query_until('postgres',
-		"SELECT current_setting('data_checksums') = 'on' "
+			"SELECT current_setting('data_checksums') = 'on' "
 		  . "AND NOT EXISTS (SELECT FROM pg_stat_activity "
 		  . "WHERE backend_type = 'datachecksums launcher')")
 	  or die 'timed out waiting for checksum activation';
@@ -130,14 +140,18 @@ subtest 'checksum transitions' => sub {
 		"SELECT current_setting('data_checksums') = 'inprogress-off'")
 	  or die 'timed out waiting for checksum deactivation';
 	command_checks_all(
-		\@print_command, 1, [qr/\A\z/],
-		[qr/data checksums are being disabled.*Retry after the operation completes/s],
+		\@print_command,
+		1,
+		[qr/\A\z/],
+		[
+			qr/data checksums are being disabled.*Retry after the operation completes/s
+		],
 		'printing rejects checksum deactivation');
 	$oldnode->safe_psql('postgres',
-		"SELECT injection_points_detach('create-checkpoint-initial'); "
+			"SELECT injection_points_detach('create-checkpoint-initial'); "
 		  . "SELECT injection_points_wakeup('create-checkpoint-initial');");
 	$oldnode->poll_query_until('postgres',
-		"SELECT current_setting('data_checksums') = 'off' "
+			"SELECT current_setting('data_checksums') = 'off' "
 		  . "AND NOT EXISTS (SELECT FROM pg_stat_activity "
 		  . "WHERE backend_type = 'datachecksums launcher')")
 	  or die 'timed out waiting for checksum deactivation';
@@ -152,19 +166,22 @@ ok(run_log(\@print_command, '>' => \$stopped_options, '2>' => \$stderr),
 	'print settings from a stopped source');
 is($stopped_options, $live_options, 'live and stopped settings agree');
 ok(!-f $oldnode->data_dir . '/postmaster.pid', 'temporary source is stopped');
-is(slurp_file('pg_upgrade_output.d/.gitkeep'), "caller-owned data\n",
+is( slurp_file('pg_upgrade_output.d/.gitkeep'),
+	"caller-owned data\n",
 	'printing preserves caller-owned hidden files');
-is_deeply([ glob 'pg_upgrade_print-*' ], [],
-	'successful printing removes its private workspace');
+is_deeply([ glob 'pg_upgrade_print-*' ],
+	[], 'successful printing removes its private workspace');
 
 # Retention reports the private location on stderr and preserves actual logs.
 my $retained_options;
-ok(run_log([ @print_command, '--retain' ],
-		'>' => \$retained_options, '2>' => \$stderr),
+ok( run_log(
+		[ @print_command, '--retain' ],
+		'>' => \$retained_options,
+		'2>' => \$stderr),
 	'print settings with retained logs');
 is($retained_options, $live_options, 'retention preserves the option output');
 my ($retained_dir) = $stderr =~ /Output files are in "([^"\r\n]+)"/;
-ok(defined($retained_dir) && -f "$retained_dir/log/pg_upgrade_internal.log",
+ok( defined($retained_dir) && -f "$retained_dir/log/pg_upgrade_internal.log",
 	'stderr identifies retained diagnostic logs');
 
 # Another server may already occupy the default port in the working directory.
@@ -172,7 +189,7 @@ ok(defined($retained_dir) && -f "$retained_dir/log/pg_upgrade_internal.log",
 subtest 'private default socket' => sub {
 	plan skip_all => 'Unix-domain socket test' if $windows_os;
 	my $source = PostgreSQL::Test::Cluster->new('socket_source');
-	$source->init(extra => [ '--wal-segsize=4' ]);
+	$source->init(extra => ['--wal-segsize=4']);
 	$oldnode->start;
 	my $blocker_start =
 	  $oldnode->safe_psql('postgres', 'SELECT pg_postmaster_start_time()');
@@ -181,23 +198,29 @@ subtest 'private default socket' => sub {
 	{
 		local $ENV{PGSOCKETDIR};
 		delete $ENV{PGSOCKETDIR};
-		ok(run_log([
-				'pg_upgrade', '--print-initdb-options',
-				'--old-datadir' => $source->data_dir,
-				'--old-bindir' => $source->config_data('--bindir'),
-				'--old-port' => $oldnode->port ],
-			'>' => \$printed, '2>' => \$diagnostics),
-			'print a stopped source beside an occupied default socket')
-		  or diag($diagnostics);
+		ok( run_log(
+				[
+					'pg_upgrade', '--print-initdb-options',
+					'--old-datadir' => $source->data_dir,
+					'--old-bindir' => $source->config_data('--bindir'),
+					'--old-port' => $oldnode->port
+				],
+				'>' => \$printed,
+				'2>' => \$diagnostics),
+			'print a stopped source beside an occupied default socket'
+		) or diag($diagnostics);
 	}
-	like($printed, qr/\A--wal-segsize=4 /,
+	like(
+		$printed,
+		qr/\A--wal-segsize=4 /,
 		'private socket connects to the requested source');
 	ok(!-f $source->data_dir . '/postmaster.pid',
 		'temporary source is stopped');
-	is($oldnode->safe_psql('postgres', 'SELECT pg_postmaster_start_time()'),
-		$blocker_start, 'the existing server remains running');
+	is( $oldnode->safe_psql('postgres', 'SELECT pg_postmaster_start_time()'),
+		$blocker_start,
+		'the existing server remains running');
 	my ($workspace) = $diagnostics =~ /Output files are in "([^"\r\n]+)"/;
-	ok(defined($workspace) && !-e $workspace,
+	ok( defined($workspace) && !-e $workspace,
 		'private default socket workspace is removed');
 	$oldnode->stop;
 	chdir $oldnode->basedir;
@@ -255,13 +278,15 @@ subtest 'custom ICU rules' => sub {
 	  unless $ENV{with_icu} eq 'yes';
 	for my $encoding ('UTF8', 'LATIN1')
 	{
-		my $rules = "&a < " . ($encoding eq 'UTF8' ? "\xc3\xa4" : "\xe4")
+		my $rules = "&a < "
+		  . ($encoding eq 'UTF8' ? "\xc3\xa4" : "\xe4")
 		  . q{ < '$' < ';'};
 		my $icu_old = PostgreSQL::Test::Cluster->new("icu_old_$encoding");
 		$icu_old->init(
 			extra => [
-				'--locale=C', "--encoding=$encoding", '--locale-provider=icu',
-				'--icu-locale=en', "--icu-rules=$rules"
+				'--locale=C', "--encoding=$encoding",
+				'--locale-provider=icu', '--icu-locale=en',
+				"--icu-rules=$rules"
 			]);
 		$icu_old->start;
 		# Shared catalog strings belong to template0, even if template1's
@@ -285,23 +310,25 @@ subtest 'custom ICU rules' => sub {
 		{
 			local $ENV{PGCLIENTENCODING} =
 			  $encoding eq 'UTF8' ? 'LATIN1' : 'UTF8';
-			ok(run_log(\@icu_command, '>' => \$printed, '2>' => \$stderr),
-				"print $encoding ICU rules with a different client encoding")
-			  or diag($stderr);
+			ok( run_log(\@icu_command, '>' => \$printed, '2>' => \$stderr),
+				"print $encoding ICU rules with a different client encoding"
+			) or diag($stderr);
 		}
-		SKIP:
+	  SKIP:
 		{
 			skip 'POSIX shell quoting test', 2 if $windows_os;
 			my @icu_options = shellwords($printed);
-			is_deeply([ grep { /^--icu-rules=/ } @icu_options ],
-				["--icu-rules=$rules"], "preserve exact $encoding ICU rule bytes");
+			is_deeply(
+				[ grep { /^--icu-rules=/ } @icu_options ],
+				["--icu-rules=$rules"],
+				"preserve exact $encoding ICU rule bytes");
 			my $icu_new = PostgreSQL::Test::Cluster->new("icu_new_$encoding");
 			$icu_new->init(extra => \@icu_options);
 			$icu_new->start;
 			my $query = q{SELECT encode(convert_to(daticurules,
 				pg_encoding_to_char(encoding)), 'hex') FROM pg_database
 				WHERE datname = 'template0'};
-			is($icu_new->safe_psql('postgres', $query),
+			is( $icu_new->safe_psql('postgres', $query),
 				$icu_old->safe_psql('postgres', $query),
 				"initdb roundtrips $encoding ICU rules");
 			$icu_new->stop;
@@ -313,9 +340,14 @@ subtest 'custom ICU rules' => sub {
 				"UPDATE pg_database SET daticurules = '&a < b' || chr($char) "
 				  . "WHERE datname = 'template0'");
 			command_checks_all(
-				\@icu_command, 1, [qr/\A\z/],
-				[qr/shell command argument contains a newline or carriage return/],
-				"reject unrepresentable ICU rule character $char ($encoding)");
+				\@icu_command,
+				1,
+				[qr/\A\z/],
+				[
+					qr/shell command argument contains a newline or carriage return/
+				],
+				"reject unrepresentable ICU rule character $char ($encoding)"
+			);
 		}
 		$icu_old->stop;
 	}

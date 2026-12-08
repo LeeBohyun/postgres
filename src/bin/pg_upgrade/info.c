@@ -341,9 +341,9 @@ get_template0_info(ClusterInfo *cluster)
 	int			i_daticurules;
 
 	/*
-	 * initdb interprets ICU rules in template0's encoding.  Its shared catalog
-	 * row can contain bytes in that encoding even when template1 uses another
-	 * encoding.  Suppress conversion, including any requested through
+	 * initdb interprets ICU rules in template0's encoding.  Its shared
+	 * catalog row can contain bytes in that encoding even when template1 uses
+	 * another encoding.  Suppress conversion, including any requested through
 	 * PGCLIENTENCODING, to preserve those bytes for the printed arguments.
 	 */
 	if (user_opts.print_initdb_options &&
