@@ -440,9 +440,11 @@ check_clusters_stopped(void)
 		}
 	}
 
-	/* Printing does not use the new cluster. */
-	if (!user_opts.print_initdb_options &&
-		pid_lock_file_exists(new_cluster.pgdata))
+	if (user_opts.print_initdb_options)
+		return;
+
+	/* same goes for the new postmaster */
+	if (pid_lock_file_exists(new_cluster.pgdata))
 	{
 		if (start_postmaster(&new_cluster, false))
 			stop_postmaster(false);
